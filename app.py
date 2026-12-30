@@ -1,18 +1,26 @@
-from datetime import date, timedelta
+
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
+# ==========================================================
+# EGSA2025 LOAN LEVEL CONFIGURATION
+# ==========================================================
 
 LOAN_LEVELS = {
-    "level_1": {"amount": 5000, "days": 15, "rate": "0.05"},
-    "level_2": {"amount": 10000, "days": 30, "rate": "0.08"},
-    "level_3": {"amount": 15000, "days": 45, "rate": "0.10"},
-    "level_4": {"amount": 25000, "days": 60, "rate": "0.15"},
-    "level_5": {"amount": 50000, "days": 90, "rate": "0.15"},
-    "level_6": {"amount": 100000, "days": 180, "rate": "0.15"},
-    "level_7": {"amount": 150000, "days": 270, "rate": "0.15"},
-    "level_8": {"amount": 200000, "days": 360, "rate": "0.15"},
+    "level_1": {"amount": 5000,   "days": 15,  "rate": 0.05},
+    "level_2": {"amount": 10000,  "days": 30,  "rate": 0.08},
+    "level_3": {"amount": 15000,  "days": 45,  "rate": 0.10},
+    "level_4": {"amount": 25000,  "days": 60,  "rate": 0.15},
+    "level_5": {"amount": 50000,  "days": 90,  "rate": 0.15},
+    "level_6": {"amount": 100000, "days": 180, "rate": 0.15},
+    "level_7": {"amount": 150000, "days": 270, "rate": 0.15},
+    "level_8": {"amount": 200000, "days": 360, "rate": 0.15},
 }
 
+
+# ==========================================================
+# MONEY ROUNDING
+# ==========================================================
 
 def money(value):
     return Decimal(str(value)).quantize(
@@ -21,150 +29,188 @@ def money(value):
     )
 
 
+# ==========================================================
+# UNIVERSAL UPGRADE / DOWNGRADE CALCULATOR
+# ==========================================================
+
 def calculate_loan_revision(
-    old_level,
+    original_loan_date,
+    previous_level,
     new_level,
-    original_date,
-    revision_date,
-    principal_paid=0,
-    interest_paid=None
+    revision_date=None
 ):
-    """
-    Universal EGSA2025 loan revision calculator.
 
-    Assumptions:
-    - Interest is deducted upfront.
-    - Unused prepaid interest is credited proportionally.
-    - Outstanding old principal is settled internally.
-    - New interest is deducted upfront.
-    - New repayment period starts on revision date.
-    """
+    # Default revision date = today
+    if revision_date is None:
+        revision_date = date.today()
 
-    if old_level not in LOAN_LEVELS:
+    # Convert string dates
+    if isinstance(original_loan_date, str):
+        original_loan_date = datetime.strptime(
+            original_loan_date, "%Y-%m-%d"
+        ).date()
+
+    if isinstance(revision_date, str):
+        revision_date = datetime.strptime(
+            revision_date, "%Y-%m-%d"
+        ).date()
+
+    # Validate loan levels
+    if previous_level not in LOAN_LEVELS:
         raise ValueError("Invalid previous loan level.")
 
     if new_level not in LOAN_LEVELS:
         raise ValueError("Invalid new loan level.")
 
-    if revision_date < original_date:
-        raise ValueError("Revision date cannot precede loan date.")
+    if revision_date < original_loan_date:
+        raise ValueError("Revision date cannot precede original loan date.")
 
-    old = LOAN_LEVELS[old_level]
+    old = LOAN_LEVELS[previous_level]
     new = LOAN_LEVELS[new_level]
 
+    # ======================================================
+    # PREVIOUS LOAN
+    # ======================================================
+
     old_principal = Decimal(str(old["amount"]))
-    new_principal = Decimal(str(new["amount"]))
-
-    old_period = old["days"]
-    new_period = new["days"]
-
-    old_rate = Decimal(old["rate"])
-    new_rate = Decimal(new["rate"])
+    old_rate = Decimal(str(old["rate"]))
+    old_days = old["days"]
 
     old_interest = money(old_principal * old_rate)
+
+    old_net_proceeds = money(
+        old_principal - old_interest
+    )
+
+    old_due_date = original_loan_date + timedelta(days=old_days)
+
+    # ======================================================
+    # NEW LOAN
+    # ======================================================
+
+    new_principal = Decimal(str(new["amount"]))
+    new_rate = Decimal(str(new["rate"]))
+    new_days = new["days"]
+
     new_interest = money(new_principal * new_rate)
 
-    principal_paid = money(principal_paid)
+    # ======================================================
+    # USED AND UNUSED PERIOD
+    # ======================================================
 
-    if principal_paid < 0 or principal_paid > old_principal:
-        raise ValueError("Invalid principal payment.")
+    days_used = (revision_date - original_loan_date).days
 
-    if interest_paid is None:
-        interest_paid = old_interest
-
-    interest_paid = money(interest_paid)
-
-    if interest_paid < 0 or interest_paid > old_interest:
-        raise ValueError("Invalid interest payment.")
-
-    days_used = (revision_date - original_date).days
-
-    if days_used >= old_period:
+    if days_used >= old_days:
         raise ValueError(
-            "Original loan period has ended. "
-            "Use the normal loan completion workflow."
+            "The previous loan period has ended. "
+            "A new loan should follow the normal loan process."
         )
 
-    unused_days = old_period - days_used
+    unused_days = old_days - days_used
 
-    old_outstanding = money(
-        old_principal - principal_paid
-    )
+    # ======================================================
+    # UNUSED PREPAID INTEREST CREDIT
+    # ======================================================
 
-    # Reconcile previously paid upfront interest
     unused_interest_credit = money(
-        interest_paid * Decimal(unused_days)
-        / Decimal(old_period)
+        old_interest * Decimal(unused_days) / Decimal(old_days)
     )
 
-    earned_interest = money(
-        interest_paid - unused_interest_credit
+    earned_old_interest = money(
+        old_interest - unused_interest_credit
     )
 
-    # Deduct new interest, applying old interest credit
-    new_interest_deduction = money(
-        max(
-            Decimal("0"),
-            new_interest - unused_interest_credit
-        )
+    # ======================================================
+    # NEW NET LOAN PROCEEDS
+    # ======================================================
+
+    new_interest_after_credit = money(
+        max(Decimal("0"), new_interest - unused_interest_credit)
     )
 
-    excess_interest_credit = money(
-        max(
-            Decimal("0"),
-            unused_interest_credit - new_interest
-        )
+    new_net_proceeds = money(
+        new_principal - new_interest + unused_interest_credit
     )
 
-    # Settle old principal and calculate cash adjustment
+    # ======================================================
+    # ADDITIONAL CASH
+    # ======================================================
+
     additional_cash = money(
-        new_principal
-        - old_outstanding
-        - new_interest
-        + unused_interest_credit
+        new_net_proceeds - old_net_proceeds
     )
 
-    new_due_date = revision_date + timedelta(
-        days=new_period
-    )
+    cash_to_disburse = max(Decimal("0"), additional_cash)
+    cash_to_collect = max(Decimal("0"), -additional_cash)
+
+    # ======================================================
+    # NEW MATURITY DATE
+    # ======================================================
+
+    new_due_date = revision_date + timedelta(days=new_days)
+
+    # ======================================================
+    # REVISION TYPE
+    # ======================================================
+
+    if new_principal > old_principal:
+        revision_type = "UPGRADE"
+    elif new_principal < old_principal:
+        revision_type = "DOWNGRADE"
+    else:
+        revision_type = "SAME LEVEL"
+
+    # ======================================================
+    # RESULT
+    # ======================================================
 
     return {
-        "old_level": old_level,
+        "revision_type": revision_type,
+
+        "original_loan_date": original_loan_date,
+        "revision_date": revision_date,
+
+        "previous_level": previous_level,
         "new_level": new_level,
 
-        "old_principal": money(old_principal),
-        "new_principal": money(new_principal),
+        "previous_principal": money(old_principal),
+        "previous_interest": old_interest,
+        "previous_net_proceeds": old_net_proceeds,
+        "previous_due_date": old_due_date,
 
-        "old_interest": old_interest,
-        "interest_paid": interest_paid,
-        "earned_interest": earned_interest,
-        "unused_interest_credit": unused_interest_credit,
-
-        "old_outstanding_principal": old_outstanding,
-        "new_interest": new_interest,
-        "new_interest_deduction": new_interest_deduction,
-        "excess_interest_credit": excess_interest_credit,
-
-        "principal_paid": principal_paid,
         "days_used": days_used,
         "unused_days": unused_days,
 
+        "earned_old_interest": earned_old_interest,
+        "unused_interest_credit": unused_interest_credit,
+
+        "new_principal": money(new_principal),
+        "new_interest": new_interest,
+        "new_interest_after_credit": new_interest_after_credit,
+        "new_net_proceeds": new_net_proceeds,
+
         "additional_cash": additional_cash,
-        "cash_to_disburse": max(
-            Decimal("0"), additional_cash
-        ),
-        "cash_to_collect": max(
-            Decimal("0"), -additional_cash
-        ),
+        "cash_to_disburse": cash_to_disburse,
+        "cash_to_collect": cash_to_collect,
 
-        "revision_date": revision_date,
-        "new_due_date": new_due_date,
-
-        "revision_type": (
-            "Upgrade"
-            if new_principal > old_principal
-            else "Downgrade"
-            if new_principal < old_principal
-            else "Same Level"
-        )
+        "new_due_date": new_due_date
     }
+
+
+# ==========================================================
+# EXAMPLE
+# ==========================================================
+
+if __name__ == "__main__":
+
+    result = calculate_loan_revision(
+        original_loan_date="2026-09-28",
+        previous_level="level_6",
+        new_level="level_8",
+        revision_date="2026-12-30"
+    )
+
+    print("\n===== EGSA2025 LOAN REVISION =====")
+
+    for key, value in result.items():
+        print(f"{key}: {value}")
